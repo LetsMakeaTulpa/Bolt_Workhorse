@@ -197,6 +197,8 @@ run('key importer', process.execPath, [
 // ── 4b–4f. the search UI's own logic ─────────────────────────────────────────
 nodeTest('engine status strip', 'experiments/engine-status-ui.test.mjs');
 nodeTest('fusion intent weighting', 'experiments/fusion-intent.test.mjs');
+// what the Sources panel says about a row's origin: copies, aggregators and the independence count
+nodeTest('source provenance', 'experiments/provenance.test.mjs');
 nodeTest('follow-up parsing', 'experiments/followups.test.mjs');
 // the ledger is lifted out of the answer and drawn as a table: a parser drift either loses rows or
 // eats the prose above them, and neither is visible until someone reads the post closely
@@ -312,13 +314,17 @@ nodeTest('empty result', 'experiments/empty-result.test.mjs');
     console.log(`→ empty result bubble\n  FAILED\n    ${err.message}`);
   }
 }
-// ── 4n3. each run keeps the per-lane lists fusion would otherwise erase ─────
+  // ── 4n3. each run keeps the per-lane lists fusion would otherwise erase ─────
 nodeTest('search run lanes', 'experiments/run-record.test.mjs');
+
+// ── 4n4. the composer help is driven by TRANSFORMS, and the parser + UI cannot drift from it ──
+nodeTest('bang menu + syntax sheet', 'experiments/bang-menu.test.mjs');
 
 // ── 4o0. the ledger's established rows are checked against their cited pages ─
 nodeTest('claim ledger audit', 'experiments/claim-audit.test.mjs');
 
 // ── 4o1. one press says whether the answer was useful, and is stored with it ─
+
 nodeTest('answer usefulness', 'experiments/usefulness.test.mjs');
 
 // ── 4o2. a citation and its source row light up the same sentences ───────────

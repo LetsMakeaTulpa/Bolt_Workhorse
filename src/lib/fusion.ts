@@ -1,4 +1,6 @@
 import type { ScoreTerms, Source } from '../types';
+import { engineLabel } from './engines';
+import { provenanceFor } from './provenance';
 
 /**
  * Multi-engine fusion.
@@ -481,10 +483,10 @@ export function describeLaneYield(rows: LaneYield[], relaxed = false): string {
   const dead = deadLanes(rows);
   const deadPart =
     dead.length > 0
-      ? `${dead.length} lane${dead.length === 1 ? '' : 's'} answered with nothing (${dead.join(', ')})`
+      ? `${dead.length} lane${dead.length === 1 ? '' : 's'} answered with nothing (${dead.map(engineLabel).join(', ')})`
       : '';
   // nothing to weigh at all: the dead lanes are the whole story, so do not report a fraction of zero
-  if (produced === 0 && dead.length > 0) return `Lane yield: no lane produced anything (${dead.join(', ')})`;
+  if (produced === 0 && dead.length > 0) return `Lane yield: no lane produced anything (${dead.map(engineLabel).join(', ')})`;
   const wasted = rows.filter((row) => row.offTopic > 0);
   const alive = rows.length - dead.length;
   const head = relaxed
@@ -492,7 +494,7 @@ export function describeLaneYield(rows: LaneYield[], relaxed = false): string {
     : wasted.length === 0
       ? `all ${produced} results across ${alive} lane${alive === 1 ? '' : 's'} survived the gate`
       : `${wasted.length} engine${wasted.length === 1 ? '' : 's'} lost results to the gate — ${wasted
-          .map((row) => `${row.engine} ${row.kept}/${row.returned}`)
+          .map((row) => `${engineLabel(row.engine)} ${row.kept}/${row.returned}`)
           .join(', ')}`;
   return `Lane yield: ${deadPart ? `${head}; ${deadPart}` : head}`;
 }
@@ -694,6 +696,9 @@ export function fuseResultsDetailed(
       relevance_score: entity.score,
       // the terms that produced that score, kept with the row so the panel can explain it
       score_terms: scoreTermsFor(entity, { k, relevanceExponent, recencyGain, agreement }),
+      // who carried the story and what was collapsed into it: display data only, read from the
+      // members this entity already merged, so it cannot disagree with the score it explains
+      provenance: provenanceFor(entity.members, entity.rep.url),
       ...(quotaPlaced.has(entity) ? { coverage_quota: true } : {}),
       source_engine: engines.join('+'),
       snippet: mergedSnippet ?? entity.rep.snippet,

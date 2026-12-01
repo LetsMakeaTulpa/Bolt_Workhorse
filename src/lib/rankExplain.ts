@@ -6,6 +6,7 @@
  * `queryIntent` / `recencyWeight` the ranking actually used — the badge cannot drift from the score.
  */
 import { engineWeights, queryIntent, recencyWeight, type QueryIntent } from './fusion';
+import { engineLabel } from './engines';
 import type { ScoreTerms } from '../types';
 
 const DAY = 86_400_000;
@@ -187,12 +188,12 @@ export function scoreTermRows(terms: ScoreTerms): ScoreTermRow[] {
     {
       label: 'Engine weight',
       value: `×${terms.weight.toFixed(2)}`,
-      detail: `${terms.engine} was trusted ×${terms.weight.toFixed(2)} for this question${terms.lane === terms.engine ? '' : ` (lane ${terms.lane})`}`,
+      detail: `${engineLabel(terms.engine)} was trusted ×${terms.weight.toFixed(2)} for this question${terms.lane === terms.engine ? '' : ` (lane ${engineLabel(terms.lane)})`}`,
     },
     {
       label: 'Rank term',
       value: `${terms.weight.toFixed(2)} ÷ ${terms.k + terms.rank + 1}`,
-      detail: `rank #${terms.rank + 1} in ${terms.lane}: ${terms.weight.toFixed(2)} ÷ (${terms.k} + ${terms.rank} + 1) = ${terms.rankTerm.toFixed(4)}`,
+      detail: `rank #${terms.rank + 1} in ${engineLabel(terms.lane)}: ${terms.weight.toFixed(2)} ÷ (${terms.k} + ${terms.rank} + 1) = ${terms.rankTerm.toFixed(4)}`,
     },
     {
       label: 'Term coverage',

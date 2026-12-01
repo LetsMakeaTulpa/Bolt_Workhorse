@@ -10,7 +10,7 @@
 // first assertion. `node_modules` is already ours, already gitignored, and gets wiped by a fresh
 // install, which is the behaviour a build cache should have.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -31,23 +31,71 @@ export const tmpPath = (name = '') => {
   return full;
 };
 
-/** The esbuild binary that came with vite; run it under node so no shell is involved. */
-export const ESBUILD = fileURLToPath(new URL('../../node_modules/esbuild/bin/esbuild', import.meta.url));
+/**
+ * The esbuild that came with vite.
+ *
+ * On Linux and macOS npm installs esbuild's *machine* binary at `bin/esbuild`; on Windows it is
+ * `esbuild.exe`. Either way it is not JavaScript, so `node bin/esbuild` — which every suite does,
+ * and which the README documented — fails with a SyntaxError from node's own parser. The fix is to
+ * execute it rather than parse it. `ESBUILD` stays a path node can run (a generated forwarder, so
+ * an existing `execFileSync(process.execPath, [ESBUILD, …])` keeps working on every platform), and
+ * `bundle`/`bundleSync` call the real binary directly so captured output is unaffected.
+ */
+const rawEsbuild = fileURLToPath(new URL('../../node_modules/esbuild/bin/esbuild', import.meta.url));
+
+/** true when the file starts with a machine-binary magic number rather than a script's `#!`. */
+function isMachineBinary(file) {
+  let head;
+  try {
+    const fd = openSync(file, 'r');
+    head = Buffer.alloc(4);
+    readSync(fd, head, 0, 4, 0);
+    closeSync(fd);
+  } catch {
+    return false;
+  }
+  const hex = head.toString('hex');
+  // ELF, Mach-O (both byte orders) and PE
+  return hex.startsWith('7f454c46') || hex === 'cffaedfe' || hex === 'feedface' || hex === 'feedfacf' || hex === 'cefaedfe' || hex.startsWith('4d5a');
+}
+
+const RUNS_NODE = !isMachineBinary(rawEsbuild);
+
+/** A .cjs forwarder node can execute on every platform, written next to the build cache. */
+export const ESBUILD = RUNS_NODE
+  ? rawEsbuild
+  : (() => {
+      const forwarder = tmpPath('esbuild-forwarder.cjs');
+      writeFileSync(
+        forwarder,
+        `// generated: runs esbuild's machine binary, since node cannot parse it\n` +
+          `const { spawnSync } = require('node:child_process');\n` +
+          `const result = spawnSync(${JSON.stringify(rawEsbuild.replaceAll('\\', '/'))}, process.argv.slice(2), { stdio: 'inherit' });\n` +
+          `process.exit(typeof result.status === 'number' ? result.status : 1);\n`,
+      );
+      return forwarder;
+    })();
+
+/** The argv prefix that runs esbuild itself, not node parsing it. */
+const esbuildCommand = RUNS_NODE ? [process.execPath, rawEsbuild] : [rawEsbuild];
 
 /** Build one entry point to `out`. Throws with the child's stderr rather than an ENOENT. */
 export function bundle(entry, out, extra = []) {
   mkdirSync(dirname(out), { recursive: true });
-  const args = [ESBUILD, entry, '--bundle', '--format=esm', `--outfile=${out}`, '--log-level=error', ...extra];
-  execFileSync(process.execPath, args, { stdio: 'inherit' });
+  execFileSync(esbuildCommand[0], [...esbuildCommand.slice(1), entry, '--bundle', '--format=esm', `--outfile=${out}`, '--log-level=error', ...extra], {
+    stdio: 'inherit',
+  });
   return out;
 }
 
 /** Build synchronously and capture the result, for suites that assert on a failure. */
 export function bundleSync(entry, out, extra = []) {
   mkdirSync(dirname(out), { recursive: true });
-  return spawnSync(process.execPath, [ESBUILD, entry, '--bundle', '--format=esm', `--outfile=${out}`, '--log-level=error', ...extra], {
-    encoding: 'utf8',
-  });
+  return spawnSync(
+    esbuildCommand[0],
+    [...esbuildCommand.slice(1), entry, '--bundle', '--format=esm', `--outfile=${out}`, '--log-level=error', ...extra],
+    { encoding: 'utf8' },
+  );
 }
 
 /** Import a built file by URL, which is what Windows needs for a bare C:/ path. */

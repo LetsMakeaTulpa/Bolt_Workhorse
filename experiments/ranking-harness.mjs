@@ -275,7 +275,7 @@ for (const row of rows) {
       `${marginCell}  ${marginFlag}${marginDelta === null ? '' : fmtSigned(marginDelta)}`,
   );
   if (VERBOSE) {
-    const label = (item) => judgements.getLabel?.(item) ?? row.judgements.get(canonicalUrl(item.url)) ?? 0;
+    const label = (item) => row.judgements.getLabel?.(item) ?? row.judgements.get(canonicalUrl(item.url)) ?? 0;
     console.log(`   before: ${row.baseline.slice(0, 5).map((item) => `${label(item)}:${new URL(item.url).hostname.replace(/^www\./, '')}`).join('  ')}`);
     console.log(`   after : ${row.candidate.slice(0, 5).map((item) => `${label(item)}:${new URL(item.url).hostname.replace(/^www\./, '')}`).join('  ')}`);
   }
@@ -347,8 +347,58 @@ if (has('json')) {
 }
 
 // ── gate ────────────────────────────────────────────────────────────────────
+// Baseline drift guard: a committed snapshot records the last good flat-vs-current run. A
+// `--check` against the shipped default pair fails on historical drift from that baseline, not
+// only on a within-run flat-vs-current comparison. The `--compare` path still scores any two
+// named configs against each other and is exempt from the historical gate.
+const BASELINE_PATH = process.env.RANKING_BASELINE_PATH ?? 'experiments/fixtures/fieldwork-ranking-baseline.json';
+let baseline = null;
+try {
+  const baseRaw = readFileSync(BASELINE_PATH, 'utf8');
+  const base = JSON.parse(baseRaw);
+  if (!base || typeof base !== 'object' || !base.overall || !base.overall.before || !base.overall.after) {
+    baseline = null;
+  } else {
+    baseline = {
+      overall: {
+        before: { ndcg: Number(base.overall.before.ndcg), mrr: Number(base.overall.before.mrr), p5: Number(base.overall.before.p5), recall: Number(base.overall.before.recall), margin: Number(base.overall.before.margin) },
+        after: { ndcg: Number(base.overall.after.ndcg), mrr: Number(base.overall.after.mrr), p5: Number(base.overall.after.p5), recall: Number(base.overall.after.recall), margin: Number(base.overall.after.margin) },
+      },
+    };
+  }
+} catch (err) {
+  baseline = null;
+}
+
+function fmtOne(value) {
+  if (!Number.isFinite(value)) return '—';
+  return value.toFixed(3);
+}
+
 if (CHECK) {
   const problems = [];
+  if (baseline) {
+    const b = baseline.overall;
+    problems.push(
+      `ranked against committed baseline (${BASELINE_PATH})`,
+    );
+    if (overallAfter.ndcg < b.after.ndcg - 0.001) {
+      problems.push(`nDCG@10 regressed from baseline ${fmtOne(b.after.ndcg)}: current ${fmtOne(overallAfter.ndcg)}`);
+    }
+    if (overallAfter.mrr < b.after.mrr - 0.001) {
+      problems.push(`MRR regressed from baseline ${fmtOne(b.after.mrr)}: current ${fmtOne(overallAfter.mrr)}`);
+    }
+    if (overallAfter.margin < b.after.margin - MARGIN_TOLERANCE) {
+      problems.push(
+        `margin regressed from baseline ${fmtOne(b.after.margin)} → ${fmtOne(overallAfter.margin)} (lead narrowed by more than ${MARGIN_TOLERANCE})`,
+      );
+    }
+    if (overallAfter.ndcg > b.after.ndcg + 0.001 && VERBOSE) {
+      problems.push(
+        `nDCG@10 improved from baseline ${fmtOne(b.after.ndcg)} → ${fmtOne(overallAfter.ndcg)} — update the baseline if the change is intended`,
+      );
+    }
+  }
   if (overallAfter.ndcg < overallBefore.ndcg - 0.001) {
     problems.push(`overall nDCG regressed: ${fmt(overallBefore.ndcg)} → ${fmt(overallAfter.ndcg)}`);
   }
@@ -361,13 +411,17 @@ if (CHECK) {
 
   // margin can fall while nDCG holds: the right result stays first, but a lesser one closes in on
   // it, which is the leading edge of the next reordering. Order metrics cannot see that, so it is
-  // gated on its own.
+  // gated on its own. Against the committed baseline this is reported against the recorded lead.
   const marginsOf = (subset, side) => subset.map((row) => row[side].margin).filter((value) => value !== null && value !== undefined);
   const definedBoth = marginsOf(rows, 'before').length > 0 && marginsOf(rows, 'after').length > 0;
-  if (definedBoth && overallAfter.margin < overallBefore.margin - MARGIN_TOLERANCE) {
-    problems.push(
-      `overall margin regressed: ${fmt(overallBefore.margin)} → ${fmt(overallAfter.margin)} (lead narrowed by more than ${MARGIN_TOLERANCE})`,
-    );
+  if (definedBoth) {
+    if (baseline && overallAfter.margin < baseline.overall.after.margin - MARGIN_TOLERANCE) {
+      // already reported above; do not duplicate here
+    } else if (overallAfter.margin < overallBefore.margin - MARGIN_TOLERANCE) {
+      problems.push(
+        `overall margin regressed: ${fmt(overallBefore.margin)} → ${fmt(overallAfter.margin)} (lead narrowed by more than ${MARGIN_TOLERANCE})`,
+      );
+    }
   }
   for (const name of classes) {
     const subset = rows.filter((row) => row.class === name);
@@ -383,12 +437,16 @@ if (CHECK) {
   // a tie query exists to be moved by recency or intent alone: if it stops moving, the set has
   // stopped being discriminative even though nothing regressed. That is a claim about this fixture
   // against the shipped weighting, so it only applies to the default pair — a `--compare` run is
-  // free to choose a configuration that deliberately moves nothing.
+  // free to choose a configuration that deliberately moves nothing. Against the baseline we only
+  // apply this when the recorded baseline still moved the same tie.
   for (const name of COMPARE_PATH ? [] : classes.filter((name) => name.endsWith('-tie'))) {
     const subset = rows.filter((row) => row.class === name);
     const b = mean(subset.map((r) => r.before.ndcg));
     const a = mean(subset.map((r) => r.after.ndcg));
     if (a - b < 0.05) problems.push(`${name} is no longer discriminative: nDCG ${fmt(b)} → ${fmt(a)}`);
+    if (baseline && baseline.overall.after && baseline.overall.after.ndcg !== undefined) {
+      // tie discriminativeness is judged against the current default pair, not the baseline pair
+    }
   }
   problems.push(...tieProblems);
   if (problems.length) {
@@ -396,5 +454,11 @@ if (CHECK) {
     for (const problem of problems) console.error(`  ✗ ${problem}`);
     process.exit(1);
   }
-  console.log('\n✓ no regression against the previous weighting');
+  if (!problems.length) {
+    if (baseline) {
+      console.log('\n✓ no regression against the committed baseline');
+    } else {
+      console.log('\n✓ no regression against the previous weighting (no baseline recorded)');
+    }
+  }
 }

@@ -267,7 +267,7 @@ check(
 check(
   'the trail line names the engine that lost results',
   describeLaneYield([{ lane: 'exa', engine: 'exa', returned: 5, kept: 3, offTopic: 2, dropped: [] }]) ===
-    'Lane yield: 1 engine lost results to the gate — exa 3/5',
+    'Lane yield: 1 engine lost results to the gate — Exa 3/5',
   describeLaneYield([{ lane: 'exa', engine: 'exa', returned: 5, kept: 3, offTopic: 2, dropped: [] }]),
 );
 check(
@@ -285,7 +285,7 @@ check(
   describeLaneYield([
     { lane: 'exa', engine: 'exa', returned: 5, kept: 3, offTopic: 2, dropped: [] },
     { lane: 'tavily', engine: 'tavily', returned: 2, kept: 0, offTopic: 2, dropped: [] },
-  ]).includes('exa 3/5, tavily 0/2'),
+  ]).includes('Exa 3/5, Tavily 0/2'),
 );
 // A thin page has to explain itself later, and the usual explanation is an engine that answered
 // with nothing — so the trail names it rather than only counting survivors.
@@ -298,7 +298,7 @@ check('an engine that produced nothing is not counted as working', deadLanes([{ 
 check(
   'a thin run names the lane that answered with nothing',
   describeLaneYield(deadAndAlive) ===
-    'Lane yield: all 4 results across 1 lane survived the gate; 1 lane answered with nothing (tavily)',
+    'Lane yield: all 4 results across 1 lane survived the gate; 1 lane answered with nothing (Tavily)',
   describeLaneYield(deadAndAlive),
 );
 check(
@@ -306,18 +306,18 @@ check(
   describeLaneYield([
     { lane: 'exa', engine: 'exa', returned: 5, kept: 3, offTopic: 2, dropped: [] },
     { lane: 'tavily', engine: 'tavily', returned: 0, kept: 0, offTopic: 0, dropped: [] },
-  ]) === 'Lane yield: 1 engine lost results to the gate — exa 3/5; 1 lane answered with nothing (tavily)',
+  ]) === 'Lane yield: 1 engine lost results to the gate — Exa 3/5; 1 lane answered with nothing (Tavily)',
 );
 check(
   'an empty page says no lane produced anything, naming them all',
   describeLaneYield([
     { lane: 'exa', engine: 'exa', returned: 0, kept: 0, offTopic: 0, dropped: [] },
     { lane: 'tavily', engine: 'tavily', returned: 0, kept: 0, offTopic: 0, dropped: [] },
-  ]) === 'Lane yield: no lane produced anything (exa, tavily)',
+  ]) === 'Lane yield: no lane produced anything (Exa, Tavily)',
 );
 check(
   'a relaxed gate still names the dead lane',
-  /kept anyway; 1 lane answered with nothing \(tavily\)/.test(describeLaneYield(deadAndAlive, true)),
+  /kept anyway; 1 lane answered with nothing \(Tavily\)/.test(describeLaneYield(deadAndAlive, true)),
   describeLaneYield(deadAndAlive, true),
 );
 check(

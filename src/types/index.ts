@@ -120,6 +120,42 @@ export interface ScoreTerms {
   score: number;
 }
 
+/**
+ * One listing folded into a fused row: where else the same story was published.
+ *
+ * Fusion merges near-identical titles and repeats of one canonical URL, and agreement is paid for
+ * every engine that supplied any of them. Without the copies named, that row reads as independent
+ * corroboration when it may be one wire story on six sites.
+ */
+export interface SourceCopy {
+  title: string;
+  /** the host the copy was published on, `www.` removed */
+  origin: string;
+  /** the registrable domain behind that host */
+  publisher: string;
+}
+
+/**
+ * Where a fused row's pages come from — presentation only, computed from the members fusion already
+ * merged. `outlets` counts the sites that carried the story and `publishers` the owners behind them.
+ */
+export interface Provenance {
+  /** the representative page's host */
+  origin: string;
+  /** the registrable domain behind that host: the owner the independence count is about */
+  publisher: string;
+  /** the site is a portal republishing others' work, not the publisher of the story */
+  aggregator: boolean;
+  /** the wire service the page credits in its own text, when it credits one */
+  wire_credit: string | null;
+  /** distinct sites carrying the story, including the representative */
+  outlets: number;
+  /** distinct owners behind those sites */
+  publishers: number;
+  /** the listings folded in beyond the representative */
+  copies: SourceCopy[];
+}
+
 export interface Source {
   title: string;
   url: string;
@@ -135,6 +171,8 @@ export interface Source {
   relevance?: number;
   /** the components of `relevance_score`, so the panel can show why this row ranked here */
   score_terms?: ScoreTerms;
+  /** who carried this story, what it credits, and how many outlets were folded into the row */
+  provenance?: Provenance;
   /**
    * true when the coverage pass, not the score, put this row in the list: its engine's best result
    * fell below the score cut, and the quota kept it so every contributing engine is represented.

@@ -1,6 +1,8 @@
-import { Source, Finding, ActivityLog, SourceRecord, type PromptCoverage } from '../types';
+import { Source, Finding, ActivityLog, SourceRecord, type PromptCoverage, type Provenance } from '../types';
 import { queryIntent } from '../lib/fusion';
 import { describeIntent, rankSources, readScoreTerms } from '../lib/rankExplain';
+import { engineLabel } from '../lib/engines';
+import { provenanceSummary, readProvenance } from '../lib/provenance';
 import { modelSearchOrigin } from '../lib/machineTrace';
 import { coverageCount, coverageSentence, matchesCoverageFilter, summarizeCoverage, type CoverageFilter } from '../lib/sourceCoverage';
 import { SourceCard, type CardSource } from './SourceCard';
@@ -244,6 +246,8 @@ function SourcesTab({
         // recorded them yields nothing, and the card then says the components are unknown
         score_terms: readScoreTerms(s.metadata) ?? undefined,
         coverage_quota: s.metadata?.coverage_quota === true ? true : undefined,
+        // who carried the story, stored with the row so a reload keeps it
+        provenance: readProvenance(s.metadata) ?? undefined,
         // a stored row cannot carry this itself: it is saved before the prompt is built
         prompt: promptCoverage?.get(s.url),
       }))
@@ -357,6 +361,7 @@ function SourcesTab({
         <p className="mt-0.5 text-[9px] leading-tight text-text-muted">{intent.detail}</p>
       </div>
       <EngineSummary results={displaySources} />
+      <ProvenanceCard results={displaySources} />
       <div className="space-y-1.5">
         {visible.map((source) => (
           <SourceCard
@@ -400,6 +405,65 @@ function summarizeContributions(results: { source_engine: string }[]): EngineCon
     .sort((a, b) => b.count - a.count || a.engine.localeCompare(b.engine));
 }
 
+/**
+ * The provenance of the whole list: how many owners are actually behind these rows, and how much of
+ * it is one story repeated. Agreement is paid per engine, so this is the number that says whether a
+ * wide row means independent corroboration or the same wire copy on several mastheads.
+ */
+function ProvenanceCard({ results }: { results: { provenance?: Provenance }[] }) {
+  const recorded = results.filter((row): row is { provenance: Provenance } => Boolean(row.provenance));
+  if (recorded.length === 0) return null;
+  const summary = provenanceSummary(recorded);
+  const single = summary.publishers === 1;
+
+  return (
+    <div className="rounded-lg border border-border-subtle bg-bg-surface p-2.5">
+      <div className="mb-1.5 flex items-baseline justify-between gap-2">
+        <span className="text-[10px] font-semibold uppercase tracking-wider text-text-muted">Provenance</span>
+        <span className="font-mono text-[10px] text-text-muted">
+          {summary.outlets} outlets · {summary.publishers} publishers
+        </span>
+      </div>
+      <p className="text-[10px] leading-tight text-text-secondary">
+        {single
+          ? `All ${summary.rows} recorded rows trace back to one publisher, so the list is one owner's coverage, not independent verification.`
+          : `${summary.rows} recorded rows trace back to ${summary.publishers} publishers across ${summary.outlets} sites.`}
+        {recorded.length < results.length && ` ${results.length - recorded.length} of ${results.length} rows predate the record.`}
+      </p>
+      <div className="mt-1 flex flex-wrap gap-1 text-[9px]">
+        {summary.copies > 0 && (
+          <span
+            title="Listings fusion folded into a row beyond its representative: the same story under another masthead"
+            className="rounded border border-border-subtle bg-bg-hover px-1 py-0.5 font-mono text-text-muted"
+          >
+            {summary.copies} collapsed {summary.copies === 1 ? 'copy' : 'copies'}
+          </span>
+        )}
+        {summary.syndicated > 0 && (
+          <span
+            title="Rows carried by more than one site — agreement inside them is not independence"
+            className="rounded border border-border-subtle bg-bg-hover px-1 py-0.5 font-mono text-text-muted"
+          >
+            {summary.syndicated} multi-outlet {summary.syndicated === 1 ? 'row' : 'rows'}
+          </span>
+        )}
+        {summary.aggregators > 0 && (
+          <span
+            title="Rows whose page is a portal republishing someone else's work"
+            className="rounded border border-warning/30 bg-warning-subtle px-1 py-0.5 font-mono text-warning"
+          >
+            {summary.aggregators} aggregator {summary.aggregators === 1 ? 'row' : 'rows'}
+          </span>
+        )}
+      </div>
+      <p className="mt-1 text-[9px] leading-tight text-text-muted">
+        Agreement is paid per engine that returned a page in the row, and copies of one story share a row — so a wide row is
+        not automatically independent corroboration.
+      </p>
+    </div>
+  );
+}
+
 function EngineSummary({ results }: { results: { source_engine: string }[] }) {
   const contributions = summarizeContributions(results);
   const merged = results.filter((result) => String(result.source_engine ?? '').includes('+')).length;
@@ -412,8 +476,8 @@ function EngineSummary({ results }: { results: { source_engine: string }[] }) {
       </div>
       <div className="space-y-1">
         {contributions.map(({ engine, count, share }) => (
-          <div key={engine} className="flex items-center gap-2" title={`${engine}: ${count} of ${results.length} fused sources`}>
-            <span className="w-20 flex-shrink-0 truncate text-[10px] text-text-secondary">{engine}</span>
+          <div key={engine} className="flex items-center gap-2" title={`${engineLabel(engine)}: ${count} of ${results.length} fused sources`}>
+            <span className="w-20 flex-shrink-0 truncate text-[10px] text-text-secondary">{engineLabel(engine)}</span>
             <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-bg-hover">
               <div className="h-full rounded-full bg-olive/70" style={{ width: `${Math.max(4, Math.round(share * 100))}%` }} />
             </div>
@@ -490,7 +554,7 @@ function FindingCard({
           <h4 className="text-[11px] font-medium text-text-primary line-clamp-2">{finding.title}</h4>
         </button>
         <span className="flex-shrink-0 rounded bg-bg-hover px-1.5 py-0.5 text-[9px] font-medium text-text-muted uppercase">
-          {finding.source_engine}
+          {engineLabel(finding.source_engine)}
         </span>
       </div>
 

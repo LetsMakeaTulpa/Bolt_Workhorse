@@ -7,7 +7,7 @@
  * failed, which lanes came back empty, which lanes were emptied by the relevance gate — instead of
  * prose. Nothing here is generated, so it cannot invent anything.
  */
-import { ENGINE_LABELS } from './engines';
+import { engineLabel } from './engines';
 import type { EngineIssue } from './engines';
 import type { LaneYield } from './fusion';
 
@@ -62,7 +62,7 @@ export function broadenQuery(query: string): string {
   return words.length > 3 ? words.slice(0, -1).join(' ') : original;
 }
 
-const label = (engine: string) => ENGINE_LABELS.get(engine) ?? engine;
+const label = (engine: string) => engineLabel(engine);
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 

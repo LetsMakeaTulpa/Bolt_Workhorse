@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { ChevronDown, Clock, ExternalLink, Eye, EyeOff, Layers, Search, Sparkles } from 'lucide-react';
+import { AlertTriangle, ChevronDown, Clock, ExternalLink, Eye, EyeOff, Globe, Layers, Search, Sparkles } from 'lucide-react';
 import { queryIntent } from '../lib/fusion';
 import { citationIdOf } from '../lib/citationFocus';
-import type { PromptCoverage, ScoreTerms } from '../types';
+import type { PromptCoverage, Provenance, ScoreTerms } from '../types';
+import { independenceLabel } from '../lib/provenance';
 import { intentBadge, recencyBadge, scoreTermRows } from '../lib/rankExplain';
 
 /** One row of the Sources panel: what was retrieved, and how the ranking treated it. */
@@ -25,6 +26,8 @@ export interface CardSource {
   prompt?: PromptCoverage;
   /** the components of the fusion score, when the row recorded them */
   score_terms?: ScoreTerms;
+  /** who carried this story, what it credits, and what was folded into the row */
+  provenance?: Provenance;
   /** the row is here because the coverage quota kept its engine represented, not for its score */
   coverage_quota?: boolean;
 }
@@ -107,6 +110,10 @@ export function SourceCard({
   const recency = recencyBadge(source.published, intent, Date.now(), forcedRecency);
   const routing = intentBadge(source.source_engine, source.query ?? '');
   const mark = source.prompt ? promptMark(source.prompt) : null;
+  // who carried the story: the publisher, the wire it credits, and what fusion folded into the row
+  const prov = source.provenance;
+  const copies = prov?.copies ?? [];
+  const [copiesOpen, setCopiesOpen] = useState(false);
 
   return (
     <div
@@ -233,7 +240,87 @@ export function SourceCard({
             {routing.intent} · {routing.engine} ×{routing.weight.toFixed(2)}
           </span>
         )}
+        {prov && (
+          <span
+            title={
+              prov.publisher && prov.publisher !== prov.origin
+                ? `Origin ${prov.origin}, published by ${prov.publisher}`
+                : `Origin ${prov.origin}`
+            }
+            className="flex items-center gap-0.5 rounded border border-border-subtle bg-bg-hover px-1 py-0.5 font-mono text-text-muted"
+          >
+            <Globe size={8} />
+            {prov.publisher || prov.origin}
+          </span>
+        )}
+        {prov?.wire_credit && (
+          // the reporting is the agency's; the masthead on this page is only carrying it
+          <span
+            title={`This copy credits ${prov.wire_credit}: the reporting is the agency's, so another outlet running the same wire is not a second witness`}
+            className="rounded border border-accent/30 bg-accent-subtle px-1 py-0.5 font-mono text-accent"
+          >
+            via {prov.wire_credit}
+          </span>
+        )}
+        {prov && prov.outlets > 1 && (
+          <span
+            title={`${prov.outlets} sites carried this story and ${prov.publishers} ${
+              prov.publishers === 1 ? 'publisher owns' : 'publishers own'
+            } them — two mastheads under one owner are not independent corroboration`}
+            className="rounded border border-border-subtle bg-bg-elevated px-1 py-0.5 font-mono text-text-secondary"
+          >
+            {independenceLabel(prov)}
+          </span>
+        )}
+        {prov?.aggregator && (
+          <span
+            title="This host republishes other outlets' work, so an engine that found it here is a pointer to the story, not an independent source for it"
+            className="flex items-center gap-0.5 rounded border border-warning/30 bg-warning-subtle px-1 py-0.5 font-mono text-warning"
+          >
+            <AlertTriangle size={8} />
+            aggregator
+          </span>
+        )}
+        {copies.length > 0 && (
+          <button
+            type="button"
+            data-provenance-copies={url}
+            aria-expanded={copiesOpen}
+            onClick={(event) => {
+              event.stopPropagation();
+              setCopiesOpen((open) => !open);
+            }}
+            onKeyDown={(event) => event.stopPropagation()}
+            title={`${copies.length} other listing${copies.length === 1 ? '' : 's'} of this same story were folded into this row — click to name them`}
+            className="flex items-center gap-0.5 rounded border border-border-subtle bg-bg-hover px-1 py-0.5 text-text-muted transition-colors hover:border-accent/30 hover:text-text-primary"
+          >
+            <Layers size={8} />
+            {copies.length} {copies.length === 1 ? 'copy' : 'copies'}
+            <ChevronDown size={9} className={`opacity-70 transition-transform ${copiesOpen ? 'rotate-180' : ''}`} />
+          </button>
+        )}
       </div>
+
+      {/* The copies named, not just counted: a row with four of them reads as four confirmations
+          until the reader sees they are one wire story under four mastheads. */}
+      {copiesOpen && copies.length > 0 && (
+        <ul
+          data-provenance-copies-list={url}
+          className="mt-1 space-y-0.5 rounded border border-border-subtle bg-bg-deep px-2 py-1.5 text-[9px]"
+        >
+          <li className="text-text-muted opacity-70">
+            Folded into this row — agreement counts the engines that returned them, not their independence
+          </li>
+          {copies.map((copy, index) => (
+            <li key={`${copy.origin}:${index}`} className="flex items-baseline gap-1.5">
+              <span className="flex-shrink-0 font-mono text-text-muted">{copy.publisher || copy.origin}</span>
+              <span className="truncate text-text-secondary" title={copy.title}>
+                {copy.title}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
 
       {/* Why this row sits here: the score's factors, with the arithmetic, so the order can be
           checked rather than taken on trust. A row saved before the terms were recorded says so. */}

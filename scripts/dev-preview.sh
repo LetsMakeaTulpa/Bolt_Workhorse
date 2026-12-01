@@ -13,7 +13,8 @@ cd "$(dirname "$0")/.."
 PORT="${PORT:-3000}"
 STATE_FILE=".preview-host"
 PID_FILE=".vite.pid"
-LOG_FILE="${LOG_FILE:-/tmp/vite.log}"
+# /tmp is shared with other chats on this VM, and their log file may belong to another user
+LOG_FILE="${LOG_FILE:-.vite.log}"
 
 # 1. dependencies do not survive a checkpoint restore
 if [ ! -x node_modules/.bin/vite ]; then
@@ -23,7 +24,25 @@ fi
 
 # 2. the preview hostname changes between restores; remember it between runs
 HOST="${PREVIEW_HOST:-}"
-if [ -z "$HOST" ] && [ -s "$STATE_FILE" ]; then HOST="$(cat "$STATE_FILE")"; fi
+# After a sandbox restore the VM hostname changes, so a host remembered in .preview-host
+# is stale. Derive the current host from the VM hostname (the panel's host is
+# <hostname>-<port>.agent37.app) and only reuse a saved host when it still belongs
+# to this VM. PREVIEW_HOST always wins.
+if [ -z "$HOST" ]; then
+  CURRENT_HN="$(hostname 2>/dev/null || true)"
+  if [ -n "$CURRENT_HN" ] && [ -s "$STATE_FILE" ]; then
+    SAVED="$(cat "$STATE_FILE")"
+    case "$SAVED" in "${CURRENT_HN}-"*) HOST="$SAVED" ;; esac
+  fi
+fi
+if [ -z "$HOST" ]; then
+  CURRENT_HN="$(hostname 2>/dev/null || true)"
+  if [ -n "$CURRENT_HN" ]; then
+    HOST="${CURRENT_HN}-${PORT}.agent37.app"
+  elif [ -s "$STATE_FILE" ]; then
+    HOST="$(cat "$STATE_FILE")"
+  fi
+fi
 if [ -z "$HOST" ]; then
   echo "No preview host known." >&2
   echo "Ask the agent for the panel hostname, then: PREVIEW_HOST=<host> npm run dev:preview" >&2
@@ -66,7 +85,7 @@ if ss -ltn 2>/dev/null | grep -q ":$PORT "; then
 fi
 
 # 4. start detached so the server outlives this shell
-PREVIEW_HOST="$HOST" setsid nohup node_modules/.bin/vite --config vite.preview.config.mjs \
+PREVIEW_HOST="$HOST" PREVIEW_PORT="$PORT" setsid nohup node_modules/.bin/vite --config vite.preview.config.mjs \
   > "$LOG_FILE" 2>&1 < /dev/null &
 
 for _ in $(seq 1 40); do

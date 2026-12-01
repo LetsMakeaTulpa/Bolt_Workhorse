@@ -11,6 +11,7 @@ keys*.txt
 # dev-server runtime state (scripts/dev-preview.sh)
 .preview-host
 .vite.pid
+.vite.log
 
 # the export archive handed out for offline reading: regenerate, do not commit
 fieldwork-project.zip

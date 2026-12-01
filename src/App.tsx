@@ -266,6 +266,8 @@ export default function App() {
       metadata: {
         ...(r.score_terms ? { score_terms: r.score_terms } : {}),
         ...(r.coverage_quota ? { coverage_quota: true } : {}),
+        // who carried the story survives the reload too: a stored row has no members left to read
+        ...(r.provenance ? { provenance: r.provenance } : {}),
       },
       // the row records whether this source came back with page text or only a snippet
       extraction_status: r.content ? 'extracted' : 'pending',

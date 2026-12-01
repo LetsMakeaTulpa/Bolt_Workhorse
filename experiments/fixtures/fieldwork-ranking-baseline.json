@@ -1,0 +1,30 @@
+{
+  "fixture": "/workspace/chats/9090cb26e5b12689a93ec3b6/experiments/fixtures/ranking-queries.json",
+  "evaluated_at": "2026-11-15T00:00:00Z",
+  "configs": {
+    "before": {
+      "label": "flat engine trust, no freshness",
+      "weights": "flat",
+      "recency": false
+    },
+    "after": {
+      "label": "current intent weights + freshness"
+    }
+  },
+  "overall": {
+    "before": {
+      "ndcg": 0.8295790754226794,
+      "mrr": 0.7126436781609194,
+      "p5": 0.9143678160919539,
+      "recall": 0.9655172413793104,
+      "margin": -0.01746346044883286
+    },
+    "after": {
+      "ndcg": 0.9589707647493108,
+      "mrr": 0.9655172413793104,
+      "p5": 0.9143678160919539,
+      "recall": 0.9655172413793104,
+      "margin": 0.2478903250310858
+    }
+  }
+}

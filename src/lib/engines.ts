@@ -170,6 +170,24 @@ export interface EngineIssue {
 
 export const ENGINE_LABELS = new Map(ENGINE_CATALOG.map((engine) => [engine.id, engine.label]));
 
+/**
+ * The label for a lane or engine name, including the compound forms fusion and the search function
+ * write: `duckduckgo+brave` is two engines that returned the same page, and `exa·q2` is one engine's
+ * second dork query. A raw id or a `+` the catalogue does not know never reaches a chip.
+ *
+ * Display only — callers that need the engine to look something up still split the id themselves.
+ */
+export function engineLabel(id: string | undefined | null): string {
+  const raw = String(id ?? '').trim();
+  const parts = raw
+    .split('+')
+    // the lane suffix (`·q3`) is bookkeeping for the run record, not part of the engine's name
+    .map((part) => part.split('·')[0].trim())
+    .filter(Boolean)
+    .map((engine) => ENGINE_LABELS.get(engine) ?? engine);
+  return parts.length > 0 ? parts.join(' + ') : raw;
+}
+
 const FAILURE_STATUSES = new Set(['missing_key', 'error', 'unknown_engine']);
 
 /** The engine answered, but only after the caller's own key was refused. */
@@ -205,7 +223,7 @@ export function summarizeEngineStatus(statuses: EngineStatus[] | undefined): Eng
       const failure = FAILURE_STATUSES.has(entry.status);
       return {
         engine: entry.engine,
-        name: ENGINE_LABELS.get(entry.engine) ?? entry.engine,
+        name: engineLabel(entry.engine),
         status: entry.status,
         label: engineIssueLabel(entry.status),
         detail: entry.detail || (failure ? engineIssueLabel(entry.status) : `${entry.results ?? 0} results`),

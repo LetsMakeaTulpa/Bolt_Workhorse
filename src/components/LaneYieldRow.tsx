@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { ChevronDown, Filter } from 'lucide-react';
-import { ENGINE_LABELS } from '../lib/engines';
+import { engineLabel } from '../lib/engines';
 import type { EngineIssue } from '../lib/engines';
 import { laneContribution, summarizeLaneYield } from '../lib/fusion';
 import type { LaneYield } from '../lib/fusion';
@@ -38,7 +38,7 @@ export function LaneYieldRow({
         <Filter size={11} className="text-text-muted" />
         <span className="opacity-80">Lane yield</span>
         {dead.map((row) => {
-          const label = ENGINE_LABELS.get(row.engine) ?? row.engine;
+          const label = engineLabel(row.engine);
           return (
             <span
               key={`dead:${row.engine}`}
@@ -51,7 +51,7 @@ export function LaneYieldRow({
           );
         })}
         {wasted.map((row) => {
-          const label = ENGINE_LABELS.get(row.engine) ?? row.engine;
+          const label = engineLabel(row.engine);
           const open = openDropped === row.engine;
           return (
             <button
@@ -74,7 +74,7 @@ export function LaneYieldRow({
       {droppedRow && (
         <ul className="mt-1 space-y-0.5 rounded border border-border-subtle bg-bg-elevated px-2 py-1.5 text-[10px]">
           <li className="text-text-muted opacity-70">
-            {ENGINE_LABELS.get(droppedRow.engine) ?? droppedRow.engine} — dropped by the gate, lowest coverage first
+            {engineLabel(droppedRow.engine)} — dropped by the gate, lowest coverage first
           </li>
           {droppedList.length === 0 && <li className="text-text-muted opacity-60">No titles recorded for this run.</li>}
           {droppedList.map((item, index) => (

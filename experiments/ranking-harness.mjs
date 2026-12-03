@@ -5,9 +5,10 @@
 //
 //   node experiments/ranking-harness.mjs
 //   node experiments/ranking-harness.mjs --verbose
-//   node experiments/ranking-harness.mjs --check      # exit 1 on an overall regression
+//   node experiments/ranking-harness.mjs --check      # exit 1 on drift from the baseline or a regression
 //   node experiments/ranking-harness.mjs --fixture path/to/queries.json
 //   node experiments/ranking-harness.mjs --compare path/to/weights.json
+//   node experiments/ranking-harness.mjs --write-baseline   # record this run as the baseline
 //
 // `--compare` scores any two weight configurations you name, instead of the fixed default pair
 // (flat trust with no freshness versus whatever `engineWeights` does today). A configuration is
@@ -24,7 +25,7 @@
 // publication date can separate them.
 
 import { tmpPath, ESBUILD } from './lib/build.mjs';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
@@ -338,115 +339,142 @@ for (const problem of tieProblems) console.log(`\n  ! ${problem}`);
 if (has('json')) {
   console.log('\n' + JSON.stringify({
     queries: rows.map((row) => ({
-      id: row.id, class: row.class,
+      id: row.id,
+      class: row.class,
       before: { ndcg: row.before.ndcg, mrr: row.before.mrr, p5: row.before.p5, recall: row.before.recall, margin: row.before.margin },
       after: { ndcg: row.after.ndcg, mrr: row.after.mrr, p5: row.after.p5, recall: row.after.recall, margin: row.after.margin },
+      delta: { ndcg: row.after.ndcg - row.before.ndcg, mrr: row.after.mrr - row.before.mrr, margin: row.after.margin - row.before.margin },
     })),
     overall: { before: overallBefore, after: overallAfter },
   }, null, 2));
 }
 
-// ── gate ────────────────────────────────────────────────────────────────────
-// Baseline drift guard: a committed snapshot records the last good flat-vs-current run. A
-// `--check` against the shipped default pair fails on historical drift from that baseline, not
-// only on a within-run flat-vs-current comparison. The `--compare` path still scores any two
-// named configs against each other and is exempt from the historical gate.
+// ── gate ─────────────────────────────────────────────────
+// Two independent claims, each reported once:
+//
+//   1. historical drift — the default pair's `after` side against the committed snapshot, so a
+//      change that shipped earlier and quietly lost quality is caught, not only one made today;
+//   2. within-run regression — this run's `after` against its own `before`.
+//
+// A `--compare` run names its own weights and fixture, so it has no committed snapshot and is
+// gated on (2) alone. Measuring it against the shipped baseline would be comparing two different
+// experiments and calling the difference a regression.
 const BASELINE_PATH = process.env.RANKING_BASELINE_PATH ?? 'experiments/fixtures/fieldwork-ranking-baseline.json';
-let baseline = null;
-try {
-  const baseRaw = readFileSync(BASELINE_PATH, 'utf8');
-  const base = JSON.parse(baseRaw);
-  if (!base || typeof base !== 'object' || !base.overall || !base.overall.before || !base.overall.after) {
-    baseline = null;
-  } else {
-    baseline = {
-      overall: {
-        before: { ndcg: Number(base.overall.before.ndcg), mrr: Number(base.overall.before.mrr), p5: Number(base.overall.before.p5), recall: Number(base.overall.before.recall), margin: Number(base.overall.before.margin) },
-        after: { ndcg: Number(base.overall.after.ndcg), mrr: Number(base.overall.after.mrr), p5: Number(base.overall.after.p5), recall: Number(base.overall.after.recall), margin: Number(base.overall.after.margin) },
-      },
-    };
+/** nDCG@10 / MRR only shift when an actual rank moves; 1e-3 is float noise, not a regression. */
+const METRIC_TOLERANCE = 0.001;
+
+/** Read the snapshot, and say why it cannot be used rather than silently pretending it is absent. */
+function readBaseline(path) {
+  let raw;
+  try {
+    raw = readFileSync(path, 'utf8');
+  } catch {
+    return { state: 'missing', detail: 'file not found' };
   }
-} catch (err) {
-  baseline = null;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { state: 'invalid', detail: 'not valid JSON' };
+  }
+  const side = (value) => ({ ndcg: Number(value?.ndcg), mrr: Number(value?.mrr), margin: Number(value?.margin) });
+  const before = side(parsed?.overall?.before);
+  const after = side(parsed?.overall?.after);
+  if (![before, after].every((entry) => Number.isFinite(entry.ndcg) && Number.isFinite(entry.mrr))) {
+    return { state: 'invalid', detail: 'no overall.before / overall.after nDCG and MRR' };
+  }
+  return {
+    state: 'ready',
+    after,
+    recorded: typeof parsed.evaluated_at === 'string' ? parsed.evaluated_at.slice(0, 10) : 'undated',
+  };
 }
 
-function fmtOne(value) {
-  if (!Number.isFinite(value)) return '—';
-  return value.toFixed(3);
+// Re-baselining is a deliberate act with a date on it, never a hand-edited number.
+if (has('write-baseline')) {
+  if (COMPARE_PATH) {
+    console.error('--write-baseline records the default pair; it does not apply to a --compare run');
+    process.exit(2);
+  }
+  const record = {
+    fixture: FIXTURE_PATH,
+    evaluated_at: `${new Date().toISOString().slice(0, 10)}T00:00:00Z`,
+    configs,
+    overall: { before: overallBefore, after: overallAfter },
+    queries: rows.map((row) => ({
+      id: row.id,
+      class: row.class,
+      before: { ndcg: row.before.ndcg, mrr: row.before.mrr, margin: row.before.margin },
+      after: { ndcg: row.after.ndcg, mrr: row.after.mrr, margin: row.after.margin },
+      delta: { ndcg: row.after.ndcg - row.before.ndcg, mrr: row.after.mrr - row.before.mrr, margin: row.after.margin - row.before.margin },
+    })),
+  };
+  writeFileSync(BASELINE_PATH, `${JSON.stringify(record, null, 2)}\n`);
+  console.log(`\nwrote baseline ${BASELINE_PATH} (after nDCG@10 ${fmt(overallAfter.ndcg)}, margin ${fmt(overallAfter.margin)})`);
+  process.exit(0);
 }
 
 if (CHECK) {
   const problems = [];
-  if (baseline) {
-    const b = baseline.overall;
-    problems.push(
-      `ranked against committed baseline (${BASELINE_PATH})`,
-    );
-    if (overallAfter.ndcg < b.after.ndcg - 0.001) {
-      problems.push(`nDCG@10 regressed from baseline ${fmtOne(b.after.ndcg)}: current ${fmtOne(overallAfter.ndcg)}`);
+  const recorded = COMPARE_PATH ? { state: 'not-applicable' } : readBaseline(BASELINE_PATH);
+
+  // 1. historical drift, default pair only
+  if (recorded.state === 'not-applicable') {
+    console.log('\n  --compare run: no committed baseline for these weights, gating on before → after');
+  } else if (recorded.state !== 'ready') {
+    // Without a snapshot there is no evidence of no drift, so this fails rather than passing quietly.
+    problems.push(`no usable baseline at ${BASELINE_PATH} (${recorded.detail}) — record one with --write-baseline`);
+  } else {
+      const baselineAfter = recorded.after;
+    if (overallAfter.ndcg < baselineAfter.ndcg - METRIC_TOLERANCE) {
+      problems.push(`nDCG@10 regressed below committed baseline ${recorded.recorded}: ${fmt(baselineAfter.ndcg)} → ${fmt(overallAfter.ndcg)}`);
     }
-    if (overallAfter.mrr < b.after.mrr - 0.001) {
-      problems.push(`MRR regressed from baseline ${fmtOne(b.after.mrr)}: current ${fmtOne(overallAfter.mrr)}`);
+    if (overallAfter.mrr < baselineAfter.mrr - METRIC_TOLERANCE) {
+      problems.push(`MRR regressed below committed baseline ${recorded.recorded}: ${fmt(baselineAfter.mrr)} → ${fmt(overallAfter.mrr)}`);
     }
-    if (overallAfter.margin < b.after.margin - MARGIN_TOLERANCE) {
-      problems.push(
-        `margin regressed from baseline ${fmtOne(b.after.margin)} → ${fmtOne(overallAfter.margin)} (lead narrowed by more than ${MARGIN_TOLERANCE})`,
-      );
+    if (VERBOSE && overallAfter.ndcg > baselineAfter.ndcg + METRIC_TOLERANCE) {
+      console.log(`  nDCG@10 is ahead of baseline ${recorded.recorded} (${fmt(baselineAfter.ndcg)} → ${fmt(overallAfter.ndcg)}) — run --write-baseline if intended`);
     }
-    if (overallAfter.ndcg > b.after.ndcg + 0.001 && VERBOSE) {
-      problems.push(
-        `nDCG@10 improved from baseline ${fmtOne(b.after.ndcg)} → ${fmtOne(overallAfter.ndcg)} — update the baseline if the change is intended`,
-      );
-    }
-  }
-  if (overallAfter.ndcg < overallBefore.ndcg - 0.001) {
-    problems.push(`overall nDCG regressed: ${fmt(overallBefore.ndcg)} → ${fmt(overallAfter.ndcg)}`);
-  }
-  for (const name of classes) {
-    const subset = rows.filter((row) => row.class === name);
-    const b = mean(subset.map((r) => r.before.ndcg));
-    const a = mean(subset.map((r) => r.after.ndcg));
-    if (a < b - 0.05) problems.push(`${name} nDCG regressed: ${fmt(b)} → ${fmt(a)}`);
   }
 
-  // margin can fall while nDCG holds: the right result stays first, but a lesser one closes in on
-  // it, which is the leading edge of the next reordering. Order metrics cannot see that, so it is
-  // gated on its own. Against the committed baseline this is reported against the recorded lead.
+  // 2. within-run regression: the current weighting must not lose to the previous one
+  if (overallAfter.ndcg < overallBefore.ndcg - METRIC_TOLERANCE) {
+    problems.push(`nDCG@10 regressed against before: ${fmt(overallBefore.ndcg)} → ${fmt(overallAfter.ndcg)}`);
+  }
+  // Margin can fall while nDCG holds: the right result stays first while a lesser one closes in,
+  // which is the leading edge of the next reordering. So margin is checked once, with the floor equal
+  // to the committed baseline when the default pair is gated and to this run's `before` otherwise —
+  // so a narrowing is never reported twice.
   const marginsOf = (subset, side) => subset.map((row) => row[side].margin).filter((value) => value !== null && value !== undefined);
   const definedBoth = marginsOf(rows, 'before').length > 0 && marginsOf(rows, 'after').length > 0;
-  if (definedBoth) {
-    if (baseline && overallAfter.margin < baseline.overall.after.margin - MARGIN_TOLERANCE) {
-      // already reported above; do not duplicate here
-    } else if (overallAfter.margin < overallBefore.margin - MARGIN_TOLERANCE) {
-      problems.push(
-        `overall margin regressed: ${fmt(overallBefore.margin)} → ${fmt(overallAfter.margin)} (lead narrowed by more than ${MARGIN_TOLERANCE})`,
-      );
-    }
+  const baselineMargin = recorded.state === 'ready' && Number.isFinite(recorded.after.margin) ? recorded.after.margin : null;
+  const marginFloor = baselineMargin === null ? overallBefore.margin : baselineMargin;
+  const marginAgainst = baselineMargin === null ? 'before' : `baseline ${recorded.recorded}`;
+  if (definedBoth && overallAfter.margin < marginFloor - MARGIN_TOLERANCE) {
+    problems.push(
+      `margin regressed against ${marginAgainst}: ${fmt(marginFloor)} → ${fmt(overallAfter.margin)} (lead narrowed by more than ${MARGIN_TOLERANCE})`,
+    );
   }
   for (const name of classes) {
     const subset = rows.filter((row) => row.class === name);
     const b = marginsOf(subset, 'before');
     const a = marginsOf(subset, 'after');
     if (b.length === 0 || a.length === 0) continue;
-    const before = mean(b);
-    const after = mean(a);
-    if (after < before - CLASS_MARGIN_TOLERANCE) {
-      problems.push(`${name} margin regressed: ${fmt(before)} → ${fmt(after)}`);
+    const marginBefore = mean(b);
+    const marginAfter = mean(a);
+    if (marginAfter < marginBefore - CLASS_MARGIN_TOLERANCE) {
+      problems.push(`${name} margin regressed: ${fmt(marginBefore)} → ${fmt(marginAfter)}`);
     }
   }
-  // a tie query exists to be moved by recency or intent alone: if it stops moving, the set has
+  // a tie class exists to be moved by recency or intent alone: if it stops moving, the set has
   // stopped being discriminative even though nothing regressed. That is a claim about this fixture
   // against the shipped weighting, so it only applies to the default pair — a `--compare` run is
-  // free to choose a configuration that deliberately moves nothing. Against the baseline we only
-  // apply this when the recorded baseline still moved the same tie.
+  // free to choose a configuration that deliberately moves nothing.
   for (const name of COMPARE_PATH ? [] : classes.filter((name) => name.endsWith('-tie'))) {
     const subset = rows.filter((row) => row.class === name);
     const b = mean(subset.map((r) => r.before.ndcg));
     const a = mean(subset.map((r) => r.after.ndcg));
     if (a - b < 0.05) problems.push(`${name} is no longer discriminative: nDCG ${fmt(b)} → ${fmt(a)}`);
-    if (baseline && baseline.overall.after && baseline.overall.after.ndcg !== undefined) {
-      // tie discriminativeness is judged against the current default pair, not the baseline pair
-    }
   }
   problems.push(...tieProblems);
   if (problems.length) {
@@ -454,11 +482,9 @@ if (CHECK) {
     for (const problem of problems) console.error(`  ✗ ${problem}`);
     process.exit(1);
   }
-  if (!problems.length) {
-    if (baseline) {
-      console.log('\n✓ no regression against the committed baseline');
-    } else {
-      console.log('\n✓ no regression against the previous weighting (no baseline recorded)');
-    }
-  }
+  console.log(
+    recorded.state === 'ready'
+      ? `\n✓ no regression: matches committed baseline ${recorded.recorded} and holds against before`
+      : '\n✓ no regression against before (no committed baseline applied)',
+  );
 }

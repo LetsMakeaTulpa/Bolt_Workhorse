@@ -2,6 +2,7 @@
 // the parser: every trigger, arg hint and estimate the UI shows is asserted against the registry,
 // and the generated syntax sheet is derived from the same catalog at module load time.
 // Run: node experiments/bang-menu.test.mjs (builds the module itself)
+import { readFileSync } from 'node:fs';
 import { asUrl, bundle, tmpPath } from './lib/build.mjs';
 
 const MODULE = process.env.BANG_MENU_MODULE ?? tmpPath('transforms.mjs');
@@ -150,21 +151,46 @@ const check = (name, ok, detail = '') => {
   check('isBangOnly for !site example.com plan text plan', isBangOnly('!site example.com plan text plan') === true, isBangOnly('!site example.com plan text plan'));
 }
 
-// 11. compileQuery compiles each resolved bang to a typed call when there is planning text
-// compileQuery is only non-empty when the query has planning text outside the bangs.
+// 11. compileQuery compiles each resolved bang to a typed call when there is plan text.
+//
+// The final bang-boundary rule, locked in PROJECT-PROMPT.md §13 (mirrored here):
+//   - a registered bang is recognised only at the start of the input or after whitespace;
+//   - a quoted argument (bare `"` or `'`, backslash escapes honoured) ends at the first closing quote
+//     **or** a `!`, whichever comes first — quoting is the *only* way to close an argument early and
+//     leave the rest of the input as plan text;
+//   - an unquoted argument ends at the next `!` or the end of input (trailing spaces trimmed), so a
+//     multi-word argument works (`!lane exposed files`) and any text after an unquoted bang belongs to
+//     that bang — it is not plan text;
+//   - plan text is the input minus every registered bang span, trimmed — the span is the `!` through the
+//     arg's last character, so text before the first bang, between a quoted bang and the next bang, or
+//     after a quoted bang is the plan;
+//   - empty plan text → bang-only → declined; `compileQuery` returns nothing rather than re-sending
+//     the input as text.
 {
   const calls = compileQuery('!site example.com');
   check('compileQuery on bang-only returns []', calls.length === 0, calls.length);
 }
 {
+  // An unquoted argument absorbs everything up to the next bang (or the end), so the tail is not plan
+  // text: the input stays bang-only and is declined.
   const calls = compileQuery('!site example.com plan text plan text');
-  check('compileQuery returns one call with trailing plan text', calls.length === 1, calls.length);
+  check('unquoted tail is absorbed into the bang arg', calls.length === 0, calls.length);
+  check(
+    'unquoted tail leaves no plan text',
+    planText('!site example.com plan text plan text') === '',
+    planText('!site example.com plan text plan text'),
+  );
+}
+{
+  // Plan text in front of the bang is the supported way to compile a single call.
+  const calls = compileQuery('plan text plan text !site example.com');
+  check('plan text before the bang compiles one call', calls.length === 1, calls.length);
   if (calls.length === 1) {
     const call = calls[0];
-    check('call kind is site', call?.kind === 'site', call?.kind);
-    check('call carries domain filter', call?.filters?.domain === 'example.com', JSON.stringify(call?.filters));
-    check('call carries estimate from registry', call?.estimate === TRANSFORMS_LIST.find((t) => t.key === 'site')?.estimate, call?.estimate);
-    check('call ignores operators', JSON.stringify(call?.ignores) === JSON.stringify(['operators']), JSON.stringify(call?.ignores));
+    check('site call kind is site', call?.kind === 'site', call?.kind);
+    check('site call carries domain filter', call?.filters?.domain === 'example.com', JSON.stringify(call?.filters));
+    check('site call carries estimate from registry', call?.estimate === TRANSFORMS_LIST.find((t) => t.key === 'site')?.estimate, call?.estimate);
+    check('site call ignores operators', JSON.stringify(call?.ignores) === JSON.stringify(['operators']), JSON.stringify(call?.ignores));
   }
 }
 {
@@ -173,9 +199,10 @@ const check = (name, ok, detail = '') => {
   check('compileQuery drops solo bang with trailing unquoted text', calls.length === 0, calls.length);
 }
 {
-  // A quote-terminated bang compiles only when it carries a verbatim quote segment.
+  // Same assert, separate block — a solo quoted bang is bang-only even with a verbatim quote segment:
+  // the quote closes the arg, the rest is just whitespace, so there is no plan text to compile against.
   const calls = compileQuery('!phrase \"exact phrase\"');
-  check('compileQuery on quote-terminated bang-only returns []', calls.length === 0, calls.length);
+  check('compileQuery on quote-terminated bang-only returns [] (positive companion)', calls.length === 0, calls.length);
 }
 
 {
@@ -204,9 +231,15 @@ const check = (name, ok, detail = '') => {
   }
 }
 {
-  // A multi-bang query can also have a single bang whose arg is followed by plan text and then another bang.
+  // An unquoted bang swallows the text up to the next bang, so this input has no plan text and is
+  // declined even though it carries two registered triggers.
   const calls = compileQuery('!site example.com plan text plan text !phrase "exact phrase"');
-  check('two bangs with plan text between compile to two calls', calls.length === 2, calls.length);
+  check('unquoted tail before a second bang is still bang-only', calls.length === 0, calls.length);
+}
+{
+  // The same two triggers compile once the plan text sits in front of the first bang.
+  const calls = compileQuery('plan text !site example.com !phrase "exact phrase"');
+  check('two bangs after plan text compile to two calls', calls.length === 2, calls.length);
   if (calls.length === 2) {
     check('first call is site', calls[0]?.kind === 'site', calls[0]?.kind);
     check('first call carries domain filter', calls[0]?.filters?.domain === 'example.com', JSON.stringify(calls[0]?.filters));
@@ -256,13 +289,44 @@ check('compileQuery on plain text returns []', compileQuery('reciprocal rank fus
   check('multi-bang with only-whitespace after is bang-only', calls.length === 0, calls.length);
 }
 {
+  // Trailing words after an unquoted bang belong to that bang's argument, so this three-trigger form
+  // stays bang-only however much text trails the last trigger.
   const calls = compileQuery('!site example.com plan text plan text !phrase \"exact phrase\" !summary findings plan text plan text plan text');
-  check('three bangs compile to three calls with trailing plan text', calls.length === 3, calls.length);
+  check('three bangs with absorbed tails are bang-only', calls.length === 0, calls.length);
+}
+{
+  // The same three triggers compile, in layer order, with the plan text in front of the first bang.
+  const calls = compileQuery('findings !site example.com !phrase \"exact phrase\" !summary findings');
+  check('three bangs after plan text compile to three calls', calls.length === 3, calls.length);
   if (calls.length === 3) {
     const layers = calls.map((c) => c.layer);
     check('layers are retrieval, retrieval, generation', layers.join(',') === 'retrieval,retrieval,generation', layers.join(','));
     check('calls are site, phrase, summary', calls.map((c) => c.kind).join(',') === 'site,phrase,summary', calls.map((c) => c.kind).join(','));
   }
+}
+
+// 13. the composer's bang menu reads the registry and nothing else: no hard-coded trigger, hint or
+// estimate can live in the component, so the menu cannot drift from the parser it advertises.
+{
+  const src = readFileSync(new URL('../src/components/BangMenu.tsx', import.meta.url), 'utf8');
+  check('bang menu imports the registry', /from '\.\.\/lib\/transforms'/.test(src), 'no import');
+  check('bang menu reads SYNTAX_SHEET', /\bSYNTAX_SHEET\b/.test(src), 'SYNTAX_SHEET not referenced');
+  check('bang menu groups by layer', /\blayerGroups\b/.test(src), 'layerGroups not referenced');
+  check(
+    'bang menu renders the registry argHint and estimate',
+    /\brow\.argHint\b/.test(src) && /\brow\.estimate\b/.test(src),
+    'fields not read from the sheet row',
+  );
+  const hardCoded = TRANSFORMS_LIST.filter((t) => src.includes(`'${t.trigger}'`) || src.includes(`"${t.trigger}"`));
+  check('bang menu hard-codes no trigger', hardCoded.length === 0, hardCoded.map((t) => t.trigger).join(',') || 'none');
+}
+{
+  const bar = readFileSync(new URL('../src/components/SearchBar.tsx', import.meta.url), 'utf8');
+  check(
+    'composer mounts the bang menu',
+    /from '\.\/BangMenu'/.test(bar) && /<BangMenu\b/.test(bar),
+    'SearchBar does not render <BangMenu />',
+  );
 }
 
 const failures = results.filter((row) => !row.ok);

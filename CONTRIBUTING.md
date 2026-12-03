@@ -105,8 +105,9 @@ check that catches a deployed function drifting behind the source, because it lo
 Ranking is the part most likely to regress invisibly, so it has its own gate inside smoke:
 
 ```bash
-node experiments/ranking-harness.mjs --check     # fails on nDCG or margin regression vs flat trust
+node experiments/ranking-harness.mjs --check     # fails on drift from the committed baseline, or a regression
 node experiments/ranking-harness.mjs --compare spec.json   # score your own before/after weights
+node experiments/ranking-harness.mjs --write-baseline      # record this run as the baseline
 node experiments/ranking-sweep.mjs --ablate      # what each constant buys
 node experiments/ranking-sweep.mjs --assert-separation  # fails if a constant stops separating
 node experiments/ranking-sweep.mjs --stability    # leave-one-out across queries
@@ -116,8 +117,15 @@ node experiments/ranking-sweep.mjs --stability    # leave-one-out across queries
 `{ "before": config, "after": config }` where a config is `{ "label", "weights", "recency" }` and
 `weights` is `"flat"` (pre-intent table, keyword routing only), `"intent"` (engine character as
 fusion applies it) or an explicit `{ engine: number }` map; omit `recency` to keep fusion's default.
-It prints the same nDCG/MRR/margin table with your labels in the header, and the
-`fresh-tie`/`semantic-tie` discrimination gate is skipped, because a spec is allowed to move nothing.
+It prints the same nDCG/MRR/margin table with your labels in the header, the committed baseline is
+not applied (there is none for weights you invented), and the `fresh-tie`/`semantic-tie`
+discrimination gate is skipped, because a spec is allowed to move nothing.
+
+`--check` makes two separate claims, each reported once: the default pair's `after` side against
+`experiments/fixtures/fieldwork-ranking-baseline.json` (historical drift), and this run's `after`
+against its own `before` (within-run regression). A missing or unreadable baseline fails the run —
+without a snapshot there is no evidence of no drift — and `--write-baseline` records a new one with
+the date and pair it was measured with, so re-baselining is a reviewable act rather than an edit.
 `experiments/fixtures/weight-experiment.example.json` is a working starting point, and
 `experiments/ranking-compare.test.mjs` keeps the mode honest: the named modes must reproduce the
 default pair exactly, identical configs must score identically, and a bad spec must exit 2.

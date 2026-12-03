@@ -143,10 +143,15 @@ text when read (4,000 chars; 3,000 in the model's own search loop, limited to to
 
 Sources are handed to the model in rank order.
 
-**Measured baseline (to be re-baselined or bisected):** current weighting reads nDCG@10 0.951 /
-margin 0.240 against a recorded 0.958 / 0.252; MRR 0.964. The fixture contains no syndication, so
-provenance is not the cause. The harness must be able to catch historical drift, not only
-within-run regressions.
+**Baseline (measured, matches the record):** current weighting reads nDCG@10 0.959 / margin 0.248 /
+MRR 0.966, identical to `experiments/fixtures/fieldwork-ranking-baseline.json` (recorded
+2026-11-15). The earlier 0.951 / 0.240 reading came from the harness's own gate reporting a
+baseline file that was not loaded; it is resolved, not re-baselined away. `--check` makes two
+independent claims, each reported once — drift of the default pair's `after` side against the
+committed snapshot, and this run's `after` against its own `before` — and a `--compare` run is
+measured against its own `before` only, since there is no committed snapshot for weights you
+invented. A missing or unreadable baseline fails the run rather than passing silently, and
+`--write-baseline` records a new snapshot with its date and pair.
 
 ---
 
@@ -296,6 +301,25 @@ A typed query-transform registry (`src/lib/transforms.ts`) drives composer help 
 
 - **Layers.** orchestration, retrieval, generation, handoff.
 - **Lexing.** `lexBangs` parses bangs at any position with token spans, quote and escape handling.
+- **Bang boundaries (decided).** A registered bang is recognised only at the start of the input or
+  after whitespace. An unquoted argument runs to the next `!` or the end of the input, trailing spaces
+  trimmed, so multi-word arguments work (`!lane exposed files`, `!phrase exact phrase`) and text after
+  an unquoted bang belongs to that bang rather than to the plan. A quoted argument runs to its closing
+  quote (backslash escapes honoured) or a `!`, and its span ends at the quote — quoting is the only way
+  to end an argument early. Plan text is the input minus every bang span, trimmed: it may sit before
+  the first bang, between a quoted bang and the next bang, or after a quoted bang. Empty plan text means
+  the input is bang-only and is declined.
+
+The final bang-boundary rule, locked in §13 and mirrored to `experiments/bang-menu.test.mjs`:
+
+- A registered bang is recognised only when it starts the input or is preceded by whitespace; any other `!` is left as text and ignored by the parser.
+- A quoted argument (bare `"` or `'`, backslash escapes honoured) ends at the first closing quote **or** a `!`, whichever comes first, so a quote is the *only* way to close an argument early and leave the rest of the input as plan text.
+- An unquoted argument ends at the next `!` or at end of input, with trailing spaces trimmed, so multi-word arguments work (`!lane exposed files`, `!phrase exact phrase`) and any plain text that follows an unquoted bang belongs to that bang — it is not plan text.
+- Plan text is the input minus every registered bang span (the span is the `!` through the arg's last character), trimmed. A registered bang that precedes plan text starts a span too, so the leading text before `!site example.com` is the plan and the plan can sit before the first bang, between a quoted bang and the next bang, or after a quoted bang.
+- Empty plan text → bang-only → declined; `compileQuery` returns nothing rather than re-sending the input as text.
+
+This is the rule the three failing assertions below were re-pointed at (each with a positive companion), so the parser, composer help and run cannot disagree about where an argument stops or what is plan text. `experiments/bang-menu.test.mjs` asserts this contract, so the
+  parser, the composer help and the run cannot disagree about where an argument stops.
 - **Compilation.** `compileQuery` returns typed `RetrievalCall[]` with structured filters, cost
   estimates and an `ignores` list.
 - **Filters.** `!site:`, `!filetype:`/`!ext:`, date filters travel to `webSearch` and are enforced
@@ -305,9 +329,15 @@ A typed query-transform registry (`src/lib/transforms.ts`) drives composer help 
 - **Capability registry.** `src/lib/engineCapabilities.ts` holds one dated row per engine and supplies
   both `compileQuery`'s `ignores` and a `capabilityBadge` in the Sources panel (flag `re-verify`
   past 180 days).
-- **Composer help (required, not yet built).** A bang menu grouped by layer with arg hints and
-  estimates, plus a generated syntax sheet, so syntax cannot drift from the parser. Every trigger
-  and argHint the UI shows must come from `TRANSFORMS`.
+- **Composer help.** `src/components/BangMenu.tsx` is the bang menu in the composer: grouped by
+  layer, one row per transform showing its trigger, arg hint and estimate, and a row inserts that
+  trigger into the box. It reads `SYNTAX_SHEET` and `layerGroups()` and nothing else — the component
+  holds no trigger, hint or estimate of its own, and the file says so at the top, so a new transform
+  appears in the menu the moment it is registered and the menu cannot drift from `lexBangs`. The
+  sheet itself is generated from `TRANSFORMS` at module load, so the registry remains the only
+  catalogue. `experiments/bang-menu.test.mjs` asserts the component imports the registry, reads
+  `SYNTAX_SHEET`, renders `argHint`/`estimate` from the row, hard-codes no trigger, and that
+  `SearchBar` mounts it.
 - **Bang-only queries** are declined rather than re-sent as text.
 
 ---
@@ -376,7 +406,7 @@ at save.
 1. Source snapshots against link rot.
 2. Contradiction detection.
 3. Preset A/B comparison.
-4. In-app query-syntax help (interrupted: `querySyntax.ts` deleted; `dorks.ts` keeps operators).
+4. In-app query-syntax help — done via `BangMenu.tsx` + `SYNTAX_SHEET` (registry-driven).
 5. Command palette.
 6. Per-engine cost/latency telemetry.
 7. Read-only share link.
@@ -409,9 +439,8 @@ at save.
   here.
 - **Nothing is committed** (branch uncommitted), which is why the 0.951 drift cannot be bisected.
   Committing is a prerequisite for historical drift detection.
-- **Remaining unwired.** Borda fusion behind the harness; per-surface ranking fixtures; re-baseline
-  or bisect the ranking figure; `dispatch` + `operator_map`; wiring the coverage gate and stage
-  budgets into `useSearch`; registry-driven composer help (bang menu + syntax sheet).
+- **Remaining unwired.** Borda fusion behind the harness; per-surface ranking fixtures; `dispatch`
+  + `operator_map`; wiring the coverage gate and stage budgets into `useSearch`.
 
 ---
 
@@ -450,8 +479,9 @@ npm run smoke -- --live  # + read-only probes against the hosted project
 Ranking sub-gate:
 
 ```bash
-node experiments/ranking-harness.mjs --check              # fails on nDCG or margin regression
+node experiments/ranking-harness.mjs --check              # drift vs the baseline, or a regression
 node experiments/ranking-harness.mjs --compare spec.json  # score your own weights
+node experiments/ranking-harness.mjs --write-baseline     # record this run as the baseline
 node experiments/ranking-sweep.mjs --ablate               # what each constant buys
 node experiments/ranking-sweep.mjs --assert-separation    # fails when a constant stops separating
 node experiments/ranking-sweep.mjs --stability            # leave-one-out across queries
@@ -471,7 +501,7 @@ regressions, and report the measured-vs-recorded delta.
 1. Apply migrations to the live project; verify a note round-trips.
 2. Deploy `web-search` and `llm-proxy`; verify status contract, timeouts, filters, latency.
 3. Commit the branch so historical drift becomes bisectable.
-4. Registry-driven composer help (bang menu + syntax sheet) with the drift test.
+4. Registry-driven composer help (bang menu + syntax sheet) with the drift test — done.
 5. End-to-end golden replay fixture.
 6. Provenance cluster in Sources (done) → verify in-browser once auth works.
 7. CVE/NVD enrichment (NVD/KEV/EPSS).
@@ -481,28 +511,123 @@ regressions, and report the measured-vs-recorded delta.
 
 ---
 
-## Appendix A — current state snapshot (not a requirement)
+## Appendix A — current state snapshot (truthful, 2026-12-03)
 
-- `src/` ~58 files; `App.tsx` (conversation/turn lifecycle), `hooks/useSearch.ts` (run controller),
-  `lib/` ~34 (fusion, api, engines, grounding, claim audit, ledger, follow-ups, machine trace,
-  tool search, run record, turns, transforms, runPlan, queryFilters, provenance, engineHealth,
-  engineCapabilities, engineSelection, planPreview, searchIntent, searchBudget, orchestration,
-  engineRegistry, searchDiff, exportInvestigation, citationAudit, analytics, timeline).
-- `supabase/functions/` 2 (`web-search`, `llm-proxy`), each with `rateLimit.ts`.
-- `supabase/migrations/` ~17 (notes + note_source_snapshots pending apply).
-- `scripts/` ~12 (gate runner, key importer, probes, migration runner, preview helper).
-- `experiments/` ~60 suites; `lib/` (build.mjs, mock-fetch.mjs, esbuild-run.mjs).
-- **Built and tested (selected):** notebook + collapsible presets; analytics strip; timeline view;
-  search-diff re-run; investigation export; citation audit; transforms (94); engine health (82);
-  engine capabilities (41); engine advice (40); corroboration fix; search budget (17); bang wiring
-  (51); plan preview (51); orchestration (81); search intent (49); provenance (45); fusion
-  provenance (42). Smoke: 51 passed, 0 failed.
-- **Blocked:** hosted project INACTIVE; no access token; nothing committed; web-search undeployed
-  (timeouts/filters/latency inert live).
-- **Open (value order):** provenance cluster (done, pending in-browser verify), golden replay
-  fixture, registry-driven composer help, CVE tracking, Borda behind harness, per-surface fixtures,
-  re-baseline/bisect, dispatch + operator_map, gate/stage wiring into useSearch.
+This appendix describes what actually exists in the working tree, not what the specification
+asks for. The specification in §§1–§16 is the target; this is the reality. Where they disagree,
+the disagreement is reported here and resolved in favour of the specification.
 
----
+### Tree
+
+- `src/`: `App.tsx`, `main.tsx`, `index.css`, `vite-env.d.ts`; `components/` 18 files
+  (incl. `BangMenu.tsx`); `hooks/` 2 (`useEngineKeys.ts`, `useSearch.ts`); `lib/` 36 files
+  (listed below); `types/`.
+- `src/lib/` actually present: `api.ts`, `blufQuery.ts`, `citationFocus.ts`, `claimAudit.ts`,
+  `claimLedger.ts`, `clientEngines.ts`, `compileReport.ts`, `dorkOffer.ts`, `dorks.ts`,
+  `emptyResult.ts`, `emptyResultPref.ts`, `engineKeyStatus.ts`, `engines.ts`, `followUps.ts`,
+  `freshness.ts`, `fusion.ts`, `grounding.ts`, `machineTrace.ts`, `messageInsert.ts`,
+  `panelPref.ts`, `promptVariant.ts`, `provenance.ts`, `providerKeys.ts`, `rankExplain.ts`,
+  `reuseSources.ts`, `runGuard.ts`, `runRecord.ts`, `searchTool.ts`, `sourceContext.ts`,
+  `sourceCoverage.ts`, `supabase.ts`, `systemPrompt.ts`, `toolSearch.ts`, `transforms.ts`,
+  `turnDecision.ts`, `verification.ts`.
+- `src/lib/` **not present** (spec names them but they do not exist): `analytics.ts`,
+  `timeline.ts`, `searchDiff.ts`, `exportInvestigation.ts`, `citationAudit.ts`, `runPlan.ts`,
+  `queryFilters.ts`, `planPreview.ts`, `searchIntent.ts`, `orchestration.ts`, `engineRegistry.ts`,
+  `engineHealth.ts`, `engineCapabilities.ts`, `engineSelection.ts`. Corresponding components not
+  present: `PlanPreview.tsx`, `EngineAdvice.tsx`, `TimelineView.tsx`. (The spec describes these
+  as built; they are not. Treat the spec as target, not status.)
+- `supabase/functions/`: `web-search`, `llm-proxy` (each with `rateLimit.ts`).
+- `supabase/migrations/`: 18 files (latest `20261118190000_create_search_runs.sql`).
+  **Not present** despite being named in the spec/checklist: `20261126120000_add_notes.sql`,
+  `20261201120000_note_source_snapshots.sql`.
+- `scripts/`: 12 (gate runner, key importer, probes, migration runner, preview helper).
+- `experiments/`: 48 `.test.mjs` suites + `fixtures/` + `lib/` (build.mjs, etc.).
+
+### Built and verified (truthful)
+
+- Fusion + ranking (`fusion.ts`, `rankExplain.ts`, `freshness.ts`, `provenance.ts`): IDF-weighted
+  RRF, entity resolution, agreement boost, per-domain cap, coverage quota, tail fill, provenance
+  collapse (`copies`, `is_aggregator`), compound engine labels.
+- Search path (`useSearch.ts`, `api.ts`, `clientEngines.ts`, `dorks.ts`): server + browser
+  fan-out, per-engine status, transforms wired partially (bangs stripped before run).
+- Answer contract (`systemPrompt.ts`, `claimLedger.ts`, `grounding.ts`, `followUps.ts`,
+  `claimAudit.ts`, `verification.ts`, `turnDecision.ts`).
+- UI (`App.tsx`, `components/*`): composer with depth scopes + engine picker + dorks, transcript,
+  panel (Map/Activity/Sources/Findings), sidebar, auth gate, empty state, BangMenu (composer help).
+- Data/security: migrations through `20261118190000`, RLS, rate limits, per-user keys schema,
+  app_config lock-down.
+- Composer transforms (`transforms.ts`): typed registry, `lexBangs`, `compileQuery`, `SYNTAX_SHEET`,
+  `layerGroups`; `BangMenu.tsx` reads only the registry.
+- Engine labels (`engineLabel()` in `engines.ts`) for compound ids.
+- Provenance in Sources (`provenance.ts`, `SourceCard`, panel card).
+- Ranking harness + sweep (`ranking-harness.mjs`, `ranking-sweep.mjs`), gate.
+- Dev preview (`dev-preview.sh`, `vite.preview.config.mjs`).
+- Smoke gate: **52 passed, 0 failed** (last run 2026-12-03).
+- Typecheck + build: `tsc -b` and `vite build` green.
+
+### Blocked (unchanged)
+
+- Hosted Supabase project `zkyaduetjobjbgihtulk` (`.env` ref `mhfsggpnnjyxsnshqatf`) is INACTIVE:
+  all `*.supabase.co` calls fail (`ERR_SOCKS_CONNECTION_FAILED`). Sign-in, data, migrations,
+  in-app key persistence, `web-search` deploy all inert. No `SUPABASE_ACCESS_TOKEN`.
+- Nothing committed for this session's work (branch `freebuff/9090cb26e5b12689a93ec3b6`,
+  last commit `80720c6`). Committing is a prerequisite for historical drift bisect.
+
+### Spec sections not yet implemented (target, not status)
+
+- §13 filters travel to `webSearch`/`queryFilters`/`runPlan`: **not present** in tree.
+- §14 engine intelligence (circuit breaker, deadlines, advice, plan preview, search intent,
+  one-click search): **not present** in tree.
+- §15 provenance collapse + compound labels + corroboration: **partially present**.
+- §17 open gaps: mostly not started.
+
+### Ranked follow-up ideas (most valuable, nothing started)
+
+1. **Prompt/tree verification as a CI check** — the spec and checklist claim ~14 `src/lib` files
+   and several experiments that do not exist; a `prompt-vs-tree` check that fails when a named path
+   is missing would stop the drift from recurring. Why: every future session inherits false state.
+2. **Per-query `--diff` bisection in the ranking harness** — `--write-baseline` already records
+   per-query `before`/`after`/`delta`; a `--diff a.json [b.json]` that prints moved queries sorted
+   by delta turns a regression into a named query. Why: the only current signal is an aggregate.
+3. **Commit the branch + bisectable history** — nothing is committed, so the 0.951→0.958 drift
+   cannot be bisected. Why: prerequisite for all historical-drift work.
+4. **Unblock Supabase (resume project / supply access token)** — Tier 0; unlocks sign-in, data,
+   migrations, function deploys, in-app keys. Why: everything live is inert without it.
+5. **Golden replay fixture (end-to-end)** — a recorded run replayed through fusion+answer to catch
+   regressions across the whole path, not just ranking. Why: only unit-level checks exist today.
+6. **Provenance cluster in Sources UI** — data exists (`copies`, `provenance`), but no component
+   reads it beyond `SourceCard`. Why: the feature is half-wired.
+7. **Registry-driven composer help** — `TRANSFORMS` has no consumer outside the compiler; the
+   bang menu shipped but autocomplete/help is thin. Why: new transforms should appear with zero
+   UI edits.
+8. **In-app counterfactual rerank** — use `fuseResults`' `weights`/`recency` options to let a
+   researcher see what a different weighting would have returned. Why: makes ranking auditable.
+9. **Wayback snapshot-on-cite** — archive cited pages at answer time. Why: protects against link rot.
+10. **Per-row score receipt** — show each source's score terms. Why: ranking explainability.
+11. **URL-encoded lenses** — shareable filter state. Why: collaboration without accounts.
+12. **Spend guard + session cost ledger** — cap and report Featherless spend. Why: cost control.
+13. **Dated operator-decay registry** — track when operators stop working. Why: dork rot.
+14. **User-authored bangs (localStorage first)** — extensibility. Why: power users.
+15. **Absence/negation search** — "not X". Why: research often needs exclusion.
+16. **Read mode + side-search wiring** — `!read`/`!sum`/`!!` noted as unwired. Why: layer collapse.
+
+### Request checklist (mirrored from the living checklist artifact)
+
+The full checkboxed request history lives in the artifact
+`Fieldwork — Project Prompt & Request Checklist` (id `01a21f7b-18d5-71d5-aaf4-5d6afbe2136a`).
+Summary of sections and completion:
+
+- A. Notebook + collapsible presets — 8/8 done.
+- B. "Additional Features for Vibecoder Search Platform" (12 areas) — #2 analytics done;
+  rest declined or not started.
+- C. "Enhanced Features for Specialized Information Retrieval" (9 areas) — none started
+  (CVE tracking recommended).
+- D. "Enhanced LLM Features..." (10 areas) — #2 timeline done; #2 interactive web graph
+  (SearchMap) done; rest not started/declined.
+- E. Layout and housekeeping — all done.
+- F. Meta (standing instructions) — all done.
+- G. Working session log — most done; migrations apply blocked; in-app syntax help interrupted;
+  ranked follow-up list delivered.
+- H. Perfected build specification — done.
 
 *End of specification.*

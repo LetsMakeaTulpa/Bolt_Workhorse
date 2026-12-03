@@ -1,5 +1,5 @@
 {
-  "fixture": "/workspace/chats/9090cb26e5b12689a93ec3b6/experiments/fixtures/ranking-queries.json",
+  "fixture": "experiments/fixtures/ranking-queries.json",
   "evaluated_at": "2026-11-15T00:00:00Z",
   "configs": {
     "before": {

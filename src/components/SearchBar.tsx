@@ -4,6 +4,7 @@ import { ANSWER_BUDGET_WORDS, type PromptVariantStatus } from '../lib/promptVari
 import { DORK_ENGINE_NOTE, DORK_OPERATORS, DORK_TEMPLATES } from '../lib/dorks';
 import { ENGINE_CATALOG, ENGINE_GROUPS, SEARCH_SCOPES, matchScope, type EngineIssue } from '../lib/engines';
 import { engineKeyStatus, type KeyState } from '../lib/engineKeyStatus';
+import { BangMenu } from './BangMenu';
 
 /**
  * Key state inside the picker, so an engine can be judged before it is selected. The row under the
@@ -207,6 +208,12 @@ export function SearchBar({
   const insertOperator = (snippet: string) => {
     setQuery((current) => (current.trim() ? `${current.trim()} ${snippet}` : snippet));
     if (!useDorks) onUseDorksChange(true);
+    inputRef.current?.focus();
+  };
+
+  // a transform is not a dork: it goes in as the registry spells it and leaves the dork switch alone
+  const insertTransform = (snippet: string) => {
+    setQuery((current) => (current.trim() ? `${current.trim()} ${snippet}` : snippet));
     inputRef.current?.focus();
   };
 
@@ -564,6 +571,8 @@ export function SearchBar({
             </>
           )}
         </div>
+
+        <BangMenu disabled={disabled} onInsert={insertTransform} />
 
         <button
           type="button"

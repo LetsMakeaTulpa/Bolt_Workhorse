@@ -100,6 +100,19 @@ layer. Read-only, needs `.env`, and exits 2 when that file has no Supabase URL o
 check that catches a deployed function drifting behind the source, because it looks at
 `engine_status` and reports an older deployment as undiagnosed rather than as a pass.
 
+`npm run engines:health` asks the same question from the other side, and needs nothing: no `.env`,
+no project, no deploy. It bundles the real `src/lib/clientEngines.ts`, stubs only the browser edges
+(`window` timers, `DOMParser`) and calls each keyless public API directly, so it catches an upstream
+API changing shape under a parser the browser runs. Beyond status and latency it classifies how the
+body came back, because a throttled public API often answers `200` with plain text instead of JSON —
+`fetchJson` sees `ok`, `.json()` throws, the catch swallows it, and the engine reports the same empty
+list as "nothing matched". Statuses are `ok`, `slow`, `empty`, `no-request` (the parser declined
+before the network, as crt.sh does for a query with no domain), `timeout` (the engine spent its own
+8s `fetchJson` budget), `http-error`, `not-json` and `contract` (a returned Source missing a url,
+title or its own `source_engine`). Read-only, exits 1 when any engine is broken or has drifted from
+its parser, and `--strict` also fails on `empty` and `slow`. It stays out of smoke because it needs
+the public internet; the JSON record of each run lands in the gitignored build cache, not the repo.
+
 ## Ranking changes
 
 Ranking is the part most likely to regress invisibly, so it has its own gate inside smoke:
